@@ -102,7 +102,16 @@ SHIFT_COLORS = {
     "Смена 2/2 (1-2 день)": "#00BCD4", "Смена 2/2 (3-4 день)": "#26C6DA",
     "Смена 5/2 (08:00-17:00)": "#FF4081"
 }
+
+SHORT_SHIFT_NAMES = {
+    "Смена А (Alpha)": "А", "Смена Б (Bravo)": "Б",
+    "Смена В (Charlie)": "В", "Смена Г (Delta)": "Г",
+    "Смена 2/2 (1-2 день)": "2/2-1", "Смена 2/2 (3-4 день)": "2/2-2",
+    "Смена 5/2 (08:00-17:00)": "5/2"
+}
+
 SHIFT_ORDER_24_7 = ["Смена А (Alpha)", "Смена Б (Bravo)", "Смена В (Charlie)", "Смена Г (Delta)"]
+SHIFT_ORDER_2_2 = ["Смена 2/2 (1-2 день)", "Смена 2/2 (3-4 день)"]
 ALL_SHIFTS = list(SHIFT_COLORS.keys())
 
 INITIAL_CARTRIDGES = [
@@ -121,7 +130,7 @@ INITIAL_CARTRIDGES = [
 
 CHECKLIST_DATA = {
     "Блок 1: Прием смены (08:00 – 09:00)": [
-        ("Проверка оперативного резерва и расходников", "Специалист ТП", False), 
+        ("Проверка оперативного резерва и расходников", "Специалист ТП", "warehouse"), 
         ("Проверка Chatzone", "Специалист ТП", False),
         ("Проверка Email", "Специалист ТП", False), ("Проверка Grafana (дашборды, алерты)", "Специалист ТП", False),
         ("Проверка Jira (Service Desk)", "Специалист ТП", True), ("Подписание журнала приема-сдачи дежурства", "Специалист ТП", False),
@@ -176,32 +185,10 @@ class DatabaseManager:
     def init_db(self):
         cursor = self.conn.cursor()
         cursor.executescript('''
-            CREATE TABLE IF NOT EXISTS app_states (
-                key TEXT PRIMARY KEY,
-                data TEXT
-            );
-            CREATE TABLE IF NOT EXISTS alarms (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                dt TEXT,
-                note TEXT,
-                monthly INTEGER,
-                weekly INTEGER DEFAULT 0
-            );
-            CREATE TABLE IF NOT EXISTS shift_stats (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                date TEXT,
-                shift_name TEXT,
-                readiness REAL,
-                closed_tickets INTEGER
-            );
-            CREATE TABLE IF NOT EXISTS ticket_stats (
-                url TEXT PRIMARY KEY,
-                display_id TEXT,
-                start_time TEXT,
-                end_time TEXT,
-                duration_minutes INTEGER,
-                shift_name TEXT
-            );
+            CREATE TABLE IF NOT EXISTS app_states (key TEXT PRIMARY KEY, data TEXT);
+            CREATE TABLE IF NOT EXISTS alarms (id INTEGER PRIMARY KEY AUTOINCREMENT, dt TEXT, note TEXT, monthly INTEGER, weekly INTEGER DEFAULT 0);
+            CREATE TABLE IF NOT EXISTS shift_stats (id INTEGER PRIMARY KEY AUTOINCREMENT, date TEXT, shift_name TEXT, readiness REAL, closed_tickets INTEGER);
+            CREATE TABLE IF NOT EXISTS ticket_stats (url TEXT PRIMARY KEY, display_id TEXT, start_time TEXT, end_time TEXT, duration_minutes INTEGER, shift_name TEXT);
         ''')
         cursor.execute("PRAGMA table_info(alarms)")
         columns = [col[1] for col in cursor.fetchall()]
@@ -220,10 +207,8 @@ class DatabaseManager:
         cursor.execute("SELECT data FROM app_states WHERE key=?", (key,))
         row = cursor.fetchone()
         if row:
-            try:
-                return json.loads(row["data"])
-            except json.JSONDecodeError:
-                return default_data
+            try: return json.loads(row["data"])
+            except json.JSONDecodeError: return default_data
         return default_data if default_data is not None else {}
 
     def save_alarms(self, alarms_list):
@@ -241,17 +226,15 @@ class DatabaseManager:
         return [{"datetime": r["dt"], "note": r["note"], "monthly": bool(r["monthly"]), "weekly": bool(r["weekly"])} for r in rows]
 
     def close(self):
-        if self.conn:
-            self.conn.close()
+        if self.conn: self.conn.close()
 
-# --- КЛАССЫ ДЛЯ ВВОДА ДАННЫХ С КОПИ-ПАСТОМ И ГИПЕРССЫЛКАМИ ---
+# --- КЛАССЫ ДЛЯ ВВОДА ДАННЫХ С КОПИ-ПАСТОМ ---
 class CopyPasteEntry(ttk.Entry):
     def __init__(self, master=None, **kwargs):
         super().__init__(master, **kwargs)
         self.bind("<Control-a>", lambda e: self._select_all())
         self.bind("<Button-3>", lambda e: self._show_menu(e))
         self.bind("<Control-Button-1>", lambda e: self._open_url())
-        
         self.menu = tk.Menu(self, tearoff=0)
         self.menu.add_command(label="Копировать", command=lambda: self.event_generate('<<Copy>>'))
         self.menu.add_command(label="Вставить", command=lambda: self.event_generate('<<Paste>>'))
@@ -261,19 +244,13 @@ class CopyPasteEntry(ttk.Entry):
         
     def _select_all(self): 
         self.select_range(0, tk.END); self.icursor(tk.END); return "break"
-        
-    def _show_menu(self, e): 
-        self.menu.tk_popup(e.x_root, e.y_root)
-        
+    def _show_menu(self, e): self.menu.tk_popup(e.x_root, e.y_root)
     def _open_url(self):
         url = self.get().strip()
         if url:
-            if not url.startswith(("http://", "https://")):
-                url = "https://" + url
-            try:
-                webbrowser.open(url)
-            except Exception as e:
-                logging.error(f"Ошибка открытия ссылки: {e}")
+            if not url.startswith(("http://", "https://")): url = "https://" + url
+            try: webbrowser.open(url)
+            except Exception as e: logging.error(f"Ошибка открытия ссылки: {e}")
 
 class CopyPasteText(tk.Text):
     def __init__(self, master=None, **kwargs):
@@ -287,11 +264,11 @@ class CopyPasteText(tk.Text):
     def _select_all(self): self.tag_add(tk.SEL, "1.0", tk.END); self.mark_set(tk.INSERT, tk.END); return "break"
     def _show_menu(self, e): self.menu.tk_popup(e.x_root, e.y_root)
 
-# --- ОКНО АВТОРИЗАЦИИ (Стиль Ozon Tech) ---
+# --- ОКНО АВТОРИЗАЦИИ ---
 class LoginWindow(tk.Toplevel):
     def __init__(self, root):
         super().__init__(root)
-        self.title("WorkSTP 0.3 - Авторизация")
+        self.title("WorkSTP 0.4 - Авторизация")
         self.geometry("400x540")
         self.configure(bg=COLOR_BG)
         self.resizable(False, False)
@@ -310,102 +287,76 @@ class LoginWindow(tk.Toplevel):
 
         self.role = None
         self.user_name = "Гость"
-
         main_frame = ttk.Frame(self, style='Card.TFrame', padding=30)
         main_frame.pack(fill=tk.BOTH, expand=True, padx=20, pady=20)
-
         header_frame = ttk.Frame(main_frame, style='Card.TFrame')
         header_frame.pack(side=tk.TOP, fill=tk.X, pady=(10, 20))
-        
         ttk.Label(header_frame, text="WorkSTP", style='Card.TLabel', font=(FONT_BOLD, 24), foreground=COLOR_BLUE).pack()
         ttk.Label(header_frame, text="Управление сменой 24/7", style='Card.TLabel', font=(FONT_MAIN, 10), foreground=COLOR_TEXT_LIGHT).pack(pady=(5, 0))
-
         btn_frame = ttk.Frame(main_frame, style='Card.TFrame')
         btn_frame.pack(side=tk.BOTTOM, fill=tk.X, pady=(20, 0))
-
         ttk.Button(btn_frame, text="Отмена", command=self.cancel_login).pack(side=tk.LEFT, ipadx=20, ipady=8)
         ttk.Button(btn_frame, text="Вход", style='Primary.TButton', command=self.check_pass).pack(side=tk.RIGHT, ipadx=30, ipady=8)
-
         form_frame = ttk.Frame(main_frame, style='Card.TFrame')
         form_frame.pack(fill=tk.BOTH, expand=True)
-
         ttk.Label(form_frame, text="Фамилия (Login):", style='Card.TLabel', font=(FONT_BOLD, 10)).pack(anchor='w', pady=(0, 5))
         self.login_entry = CopyPasteEntry(form_frame, font=(FONT_MAIN, 12))
         self.login_entry.pack(fill=tk.X, ipady=4)
         self.login_entry.bind("<Return>", self.check_pass)
         self.login_entry.focus_set()
-
         ttk.Label(form_frame, text="Пароль:", style='Card.TLabel', font=(FONT_BOLD, 10)).pack(anchor='w', pady=(15, 5))
         self.pass_entry = ttk.Entry(form_frame, show="*", font=(FONT_MAIN, 12))
         self.pass_entry.pack(fill=tk.X, ipady=4)
         self.pass_entry.bind("<Return>", self.check_pass)
-
         self.bind("<Escape>", lambda e: self.cancel_login())
 
     def check_pass(self, event=None):
         pwd = self.pass_entry.get()
         login = self.login_entry.get().strip()
-        
         if pwd == "admin777":
-            self.role = "Admin"
-            self.user_name = "Администратор"
-            self.destroy()
+            self.role = "Admin"; self.user_name = "Администратор"; self.destroy()
         elif pwd == "!QAZ2wsx":
             if not login:
                 messagebox.showwarning("Внимание", "Пожалуйста, введите вашу фамилию.", parent=self)
                 return
-            self.role = "User"
-            self.user_name = login
-            self.destroy()
+            self.role = "User"; self.user_name = login; self.destroy()
         else:
             messagebox.showerror("Ошибка авторизации", "Неверный логин или пароль!", parent=self)
 
     def cancel_login(self):
-        self.role = None
-        self.user_name = None
-        self.destroy()
+        self.role = None; self.user_name = None; self.destroy()
 
-# --- ГЛАВНОЕ ПРИЛОЖЕНИЕ ---
+# --- ГЛАВНОЕ ПРИЛОЖЕНИЕ (Часть 1) ---
 class ShiftChecklistApp:
     def __init__(self, root, role="User", user_name="Гость"):
         self.root = root
         self.role = role
         self.user_name = user_name
-        
-        self.root.title(f"WorkSTP 0.3 - Управление сменой 24/7 (Пользователь: {self.user_name})")
+        self.root.title(f"WorkSTP 0.4 - Управление сменой 24/7 (Пользователь: {self.user_name})")
         self.root.geometry("1150x780")
         self.root.minsize(900, 600)
         self.root.configure(bg=COLOR_BG)
-        
         self.style = ttk.Style()
         self.style.theme_use('clam')
-        
         self.db = DatabaseManager(DB_FILE)
-        
         self.state_settings = self.db.load_state("settings", {"theme": "light"})
         self.current_theme = self.state_settings.get("theme", "light")
         self.theme_colors = THEMES[self.current_theme]
         self.apply_theme()
-        
         self.auto_backup()
-        
         self.state_checklist = {}
         self.state_personnel = {}
         self.state_cartridges = {}
         self.alarms = []
         self._save_timer = None 
         self.tray_icon = None
-        
         self.load_all_states()
-        
         self.check_vars = {}
         self.link_buttons = {}
         self.last_focused_entry_idx = None
-        
         self.build_ui()
         self.setup_tray()
         self.root.protocol("WM_DELETE_WINDOW", self.on_closing)
-        
         self.update_clock()
         self.check_alarms()
 
@@ -431,7 +382,6 @@ class ShiftChecklistApp:
         self.style.configure('Done.TEntry', fieldbackground='#E6F4EA', foreground=t['green'], bordercolor=t['green'], lightcolor=t['green'], darkcolor=t['green'], padding=5)
         self.style.configure('Proc.TEntry', fieldbackground='#FFF3E0', foreground='#E65100', bordercolor='#FF9800', lightcolor='#FF9800', darkcolor='#FF9800', padding=5)
         self.style.configure("Green.Horizontal.TProgressbar", troughcolor=t['border'], background=t['green'], bordercolor=t['border'], lightcolor=t['green'], darkcolor=t['green'])
-        
         self.root.configure(bg=t['bg'])
         if hasattr(self, 'canvas'): self.canvas.config(bg=t['bg'])
         if hasattr(self, 'comm_text'): self.comm_text.config(bg=t['card'], fg=t['text'], highlightbackground=t['border'])
@@ -451,10 +401,8 @@ class ShiftChecklistApp:
         if not os.path.exists(backup_dir):
             try: os.makedirs(backup_dir)
             except Exception as e: logging.error(f"Не удалось создать папку для бэкапов: {e}"); return
-
         today_str = datetime.now().strftime("%Y-%m-%d")
         backup_filepath = os.path.join(backup_dir, f"backup_{today_str}.zip")
-
         if not os.path.exists(backup_filepath):
             try:
                 with zipfile.ZipFile(backup_filepath, 'w', zipfile.ZIP_DEFLATED) as zf:
@@ -490,6 +438,11 @@ class ShiftChecklistApp:
         self.state_cartridges = self.db.load_state("cartridges", {"cartridge_data": INITIAL_CARTRIDGES, "cart_info": {"orderer": "", "obj": "", "addr": ""}})
         self.alarms = self.db.load_alarms()
 
+        if "schedule" in self.state_checklist:
+            for d, s in self.state_checklist["schedule"].items():
+                if isinstance(s, str): self.state_checklist["schedule"][d] = [s]
+        else: self.state_checklist["schedule"] = {}
+
         if "links" in self.state_checklist:
             for task, links in self.state_checklist["links"].items():
                 if isinstance(links, list):
@@ -518,12 +471,10 @@ class ShiftChecklistApp:
         image = Image.new('RGB', (64, 64), (0, 91, 255))
         draw = ImageDraw.Draw(image)
         draw.ellipse((16, 16, 48, 48), fill=(255, 255, 255))
-        
         def on_tray_click(icon, item): self.root.after(0, self.restore_window)
         def on_tray_exit(icon, item): self.root.after(0, self.exit_app_force)
         def on_tray_autoload(icon, item): self.root.after(0, self.toggle_autoload)
         def on_tray_theme(icon, item): self.root.after(0, self.toggle_theme)
-            
         def is_autoload_enabled():
             if sys.platform != 'win32': return False
             try:
@@ -533,7 +484,6 @@ class ShiftChecklistApp:
                 winreg.CloseKey(key)
                 return True
             except: return False
-
         menu = pystray.Menu(
             pystray.MenuItem("Развернуть", on_tray_click, default=True),
             pystray.MenuItem("Автозагрузка (Все пользователи)", on_tray_autoload, checked=lambda item: is_autoload_enabled()),
@@ -557,7 +507,6 @@ class ShiftChecklistApp:
                 winreg.CloseKey(key)
                 exists = True
             except FileNotFoundError: exists = False
-
             if exists:
                 key = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, key_path, 0, winreg.KEY_SET_VALUE)
                 winreg.DeleteValue(key, "ShiftChecklistApp")
@@ -596,7 +545,7 @@ class ShiftChecklistApp:
                 self.exit_app_force()
 
     def show_about(self):
-        info_text = "Программа: WorkSTP 0.3\n\nРазработчик:\nСтарший специалист технической поддержки,\nОзон Технологии,\nБолотников Эрнест Юрьевич\nг. Саратов"
+        info_text = "Программа: WorkSTP 0.4\n\nРазработчик:\nСтарший специалист технической поддержки,\nОзон Технологии,\nБолотников Эрнест Юрьевич\nг. Саратов"
         messagebox.showinfo("О программе", info_text)
 
     def build_ui(self):
@@ -617,10 +566,8 @@ class ShiftChecklistApp:
         self.lead_label = ttk.Label(row2_frame, text="", style='Card.TLabel', foreground=self.theme_colors['blue'], font=(FONT_BOLD, 10)); self.lead_label.pack(side=tk.LEFT, padx=(0, 20))
         ttk.Label(row2_frame, text="ТП 2:", style='Card.TLabel', font=(FONT_BOLD, 10)).pack(side=tk.LEFT, padx=(0, 2))
         self.eng_label = ttk.Label(row2_frame, text="", style='Card.TLabel', foreground=self.theme_colors['blue'], font=(FONT_BOLD, 10)); self.eng_label.pack(side=tk.LEFT, padx=(0, 20))
-        
         self.start_time_lbl = ttk.Label(row2_frame, text=self.state_checklist.get("start_time", "Не зафиксировано"), style='Card.TLabel', foreground=self.theme_colors['green'], font=(FONT_BOLD, 10)); self.start_time_lbl.pack(side=tk.LEFT, padx=(0, 5))
         ttk.Button(row2_frame, text="Начало смены", command=lambda: self.set_time("start")).pack(side=tk.LEFT, padx=(0, 20))
-        
         self.end_time_lbl = ttk.Label(row2_frame, text=self.state_checklist.get("end_time", "Не зафиксировано"), style='Card.TLabel', foreground=self.theme_colors['red'], font=(FONT_BOLD, 10)); self.end_time_lbl.pack(side=tk.LEFT, padx=(0, 5))
         ttk.Button(row2_frame, text="Конец смены", command=lambda: self.set_time("end")).pack(side=tk.LEFT, padx=(0, 20))
 
@@ -628,32 +575,23 @@ class ShiftChecklistApp:
         ttk.Button(row3_frame, text="👥 Персонал", command=self.open_personnel_window).pack(side=tk.LEFT, padx=5)
         ttk.Button(row3_frame, text="⚙️ Отметить рутину", command=self.quick_routine).pack(side=tk.LEFT, padx=5)
         ttk.Button(row3_frame, text="🖨️ Картриджи", command=self.open_cartridge_window).pack(side=tk.LEFT, padx=5)
-        
-        # --- НОВАЯ КНОПКА СКЛАДА НА ВЕРХНЕЙ ПАНЕЛИ ---
         ttk.Button(row3_frame, text="📦 Склад", command=lambda t="Проверка оперативного резерва и расходников": self.open_warehouse_window(t)).pack(side=tk.LEFT, padx=5)
-        
         ttk.Button(row3_frame, text="📅 Календарь", command=self.open_calendar_window).pack(side=tk.LEFT, padx=5)
         ttk.Button(row3_frame, text="📊 Аналитика", command=self.open_analytics_window).pack(side=tk.LEFT, padx=5)
-        
         self.progress_var = tk.DoubleVar()
         self.progress_bar = ttk.Progressbar(row3_frame, variable=self.progress_var, maximum=100, length=180, style="Green.Horizontal.TProgressbar"); self.progress_bar.pack(side=tk.RIGHT, padx=10)
         self.progress_label = ttk.Label(row3_frame, text="0/0 (0%)", style='Card.TLabel', font=(FONT_BOLD, 10), foreground=self.theme_colors['text_light']); self.progress_label.pack(side=tk.RIGHT, padx=5)
         ttk.Label(row3_frame, text="Готовность:", style='Card.TLabel', font=(FONT_BOLD, 10)).pack(side=tk.RIGHT)
-        
         self.update_current_shift_display()
         
         container = ttk.Frame(self.root); container.pack(fill=tk.BOTH, expand=True, padx=15, pady=5)
         self.canvas = tk.Canvas(container, bg=self.theme_colors['bg'], highlightthickness=0)
         scrollbar = ttk.Scrollbar(container, orient="vertical", command=self.canvas.yview)
         self.scrollable_frame = ttk.Frame(self.canvas)
-        
         self.scrollable_frame.bind("<Configure>", lambda e: self.canvas.configure(scrollregion=self.canvas.bbox("all")))
         self.canvas_window = self.canvas.create_window((0, 0), window=self.scrollable_frame, anchor="nw")
-        
-        def _on_canvas_configure(event):
-            self.canvas.itemconfig(self.canvas_window, width=event.width)
+        def _on_canvas_configure(event): self.canvas.itemconfig(self.canvas_window, width=event.width)
         self.canvas.bind("<Configure>", _on_canvas_configure)
-        
         self.canvas.configure(yscrollcommand=scrollbar.set)
         self.canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True); scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
         self.root.bind_all("<MouseWheel>", lambda e: self.canvas.yview_scroll(int(-1*(e.delta/120)), "units"))
@@ -668,13 +606,10 @@ class ShiftChecklistApp:
         self.comm_text.bind("<FocusOut>", lambda e: self.save_all_states())
 
         bottom_frame = ttk.Frame(self.root, padding=(15, 0, 15, 15)); bottom_frame.pack(fill=tk.X, side=tk.BOTTOM)
-        if self.role == "Admin":
-            ttk.Button(bottom_frame, text="🗑 Сбросить чек-лист", command=self.reset_checklist).pack(side=tk.LEFT, padx=5)
+        if self.role == "Admin": ttk.Button(bottom_frame, text="🗑 Сбросить чек-лист", command=self.reset_checklist).pack(side=tk.LEFT, padx=5)
         ttk.Button(bottom_frame, text="ℹ️ О программе", command=self.show_about).pack(side=tk.LEFT, padx=5)
-        
         btn_text = "💾 Сохранить, выгрузить в Excel и закрыть" if EXCEL_AVAILABLE else "🚫 Сохранить и закрыть (Excel не установлен)"
         ttk.Button(bottom_frame, text=btn_text, style='Primary.TButton', command=self.save_and_exit).pack(side=tk.RIGHT, padx=5)
-        
         ttk.Button(bottom_frame, text="💾 Сохранить", style='Primary.TButton', command=self.save_progress).pack(side=tk.RIGHT, padx=5)
 
     def update_clock(self):
@@ -694,18 +629,14 @@ class ShiftChecklistApp:
                     messagebox.showinfo(prefix, f"Событие:\n{alarm['note']}")
                     try: import winsound; winsound.Beep(1000, 500)
                     except: pass
-                
                 if alarm.get('weekly'):
-                    alarm_time += timedelta(days=7)
-                    alarm["datetime"] = alarm_time.strftime("%Y-%m-%d %H:%M")
-                    remaining_alarms.append(alarm)
+                    alarm_time += timedelta(days=7); alarm["datetime"] = alarm_time.strftime("%Y-%m-%d %H:%M"); remaining_alarms.append(alarm)
                 elif alarm.get('monthly'):
                     year, month, day, hour, minute = alarm_time.year, alarm_time.month + 1, alarm_time.day, alarm_time.hour, alarm_time.minute
                     if month > 12: month = 1; year += 1
                     last_day = calendar.monthrange(year, month)[1]
                     if day > last_day: day = last_day
-                    alarm["datetime"] = datetime(year, month, day, hour, minute).strftime("%Y-%m-%d %H:%M")
-                    remaining_alarms.append(alarm)
+                    alarm["datetime"] = datetime(year, month, day, hour, minute).strftime("%Y-%m-%d %H:%M"); remaining_alarms.append(alarm)
                 changed = True
             else: remaining_alarms.append(alarm)
         if changed:
@@ -717,13 +648,12 @@ class ShiftChecklistApp:
     def save_progress(self):
         self.save_all_states(immediate=True)
         messagebox.showinfo("Сохранение", "Прогресс успешно сохранен в базу данных.", parent=self.root)
-
-    # --- ОКНО СКЛАДА ---
+    # --- ОКОШКО СКЛАДА ---
     def open_warehouse_window(self, task_text):
         win = tk.Toplevel(self.root)
         win.title(f"Склад: {task_text}")
-        win.geometry("1100x750")
-        win.minsize(1000, 600)
+        win.geometry("1400x900")
+        win.minsize(1350, 750)
         win.configure(bg=self.theme_colors['bg'])
         win.transient(self.root); win.grab_set()
 
@@ -736,7 +666,6 @@ class ShiftChecklistApp:
 
         form_container = ttk.Frame(win, style='Card.TFrame', padding=15)
         form_container.pack(fill=tk.BOTH, expand=True, padx=15, pady=(0, 15))
-        
         canvas = tk.Canvas(form_container, bg=self.theme_colors['bg'], highlightthickness=0)
         scrollbar = ttk.Scrollbar(form_container, orient="vertical", command=canvas.yview)
         form_frame = ttk.Frame(canvas, style='Card.TFrame')
@@ -744,240 +673,158 @@ class ShiftChecklistApp:
         canvas.create_window((0, 0), window=form_frame, anchor="nw")
         canvas.configure(yscrollcommand=scrollbar.set)
         canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True); scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
-        
         def _on_mousewheel(event): canvas.yview_scroll(int(-1*(event.delta/120)), "units")
         win.bind_all("<MouseWheel>", _on_mousewheel)
 
-        def validate_qty(P, max_val):
-            if P == "": return True
-            if P.isdigit() and int(P) <= max_val: return True
-            return False
-
-        vcmd_res = (win.register(lambda P: validate_qty(P, 99)), '%P')
-        vcmd_con = (win.register(lambda P: validate_qty(P, 500)), '%P')
+        def validate_text(P): return len(P) <= 60
+        def validate_qty_2(P): return P == "" or (P.isdigit() and len(P) <= 2)
+        def validate_qty_3(P): return P == "" or (P.isdigit() and len(P) <= 3)
+        vcmd_text = (win.register(validate_text), '%P')
+        vcmd_q2 = (win.register(validate_qty_2), '%P')
+        vcmd_q3 = (win.register(validate_qty_3), '%P')
 
         ttk.Label(form_frame, text="Оперативный резерв", style='Card.TLabel', font=(FONT_BOLD, 10)).grid(row=0, column=0, padx=5, pady=5, sticky='ew')
         ttk.Label(form_frame, text="Кол-во", style='Card.TLabel', font=(FONT_BOLD, 10)).grid(row=0, column=1, padx=5, pady=5, sticky='w')
         ttk.Label(form_frame, text="Расходники", style='Card.TLabel', font=(FONT_BOLD, 10)).grid(row=0, column=2, padx=5, pady=5, sticky='ew')
         ttk.Label(form_frame, text="Кол-во", style='Card.TLabel', font=(FONT_BOLD, 10)).grid(row=0, column=3, padx=5, pady=5, sticky='w')
 
-        form_frame.grid_columnconfigure(0, weight=1, minsize=350)
+        form_frame.grid_columnconfigure(0, weight=1, minsize=400)
         form_frame.grid_columnconfigure(1, weight=0, minsize=80)
-        form_frame.grid_columnconfigure(2, weight=1, minsize=350)
+        form_frame.grid_columnconfigure(2, weight=1, minsize=400)
         form_frame.grid_columnconfigure(3, weight=0, minsize=80)
 
         wh_data = self.state_checklist.get("warehouse", {"reserve": [], "reserve_qty": [], "consumables": [], "consumables_qty": []})
-        reserve_data = wh_data.get("reserve", [])
-        reserve_qty_data = wh_data.get("reserve_qty", [])
-        consumables_data = wh_data.get("consumables", [])
-        consumables_qty_data = wh_data.get("consumables_qty", [])
-
-        reserve_entries = []
-        reserve_qty_entries = []
-        consumables_entries = []
-        consumables_qty_entries = []
+        r_list = wh_data.get("reserve", [])
+        rq_list = wh_data.get("reserve_qty", [])
+        c_list = wh_data.get("consumables", [])
+        cq_list = wh_data.get("consumables_qty", [])
+        vars_list = {"reserve": [], "reserve_qty": [], "consumables": [], "consumables_qty": []}
 
         for i in range(30):
-            r_val = reserve_data[i] if i < len(reserve_data) else ""
-            r_qty_val = reserve_qty_data[i] if i < len(reserve_qty_data) else ""
-            c_val = consumables_data[i] if i < len(consumables_data) else ""
-            c_qty_val = consumables_qty_data[i] if i < len(consumables_qty_data) else ""
-            
-            r_var = tk.StringVar(value=r_val)
-            r_qty_var = tk.StringVar(value=str(r_qty_val))
-            c_var = tk.StringVar(value=c_val)
-            c_qty_var = tk.StringVar(value=str(c_qty_val))
-            
-            r_entry = CopyPasteEntry(form_frame, textvariable=r_var, width=45)
-            r_qty_entry = CopyPasteEntry(form_frame, textvariable=r_qty_var, width=8, validate="key", validatecommand=vcmd_res)
-            c_entry = CopyPasteEntry(form_frame, textvariable=c_var, width=45)
-            c_qty_entry = CopyPasteEntry(form_frame, textvariable=c_qty_var, width=8, validate="key", validatecommand=vcmd_con)
-            
-            r_entry.grid(row=i+1, column=0, padx=5, pady=2, sticky='ew')
-            r_qty_entry.grid(row=i+1, column=1, padx=5, pady=2, sticky='w')
-            c_entry.grid(row=i+1, column=2, padx=5, pady=2, sticky='ew')
-            c_qty_entry.grid(row=i+1, column=3, padx=5, pady=2, sticky='w')
-            
-            reserve_entries.append(r_entry)
-            reserve_qty_entries.append(r_qty_entry)
-            consumables_entries.append(c_entry)
-            consumables_qty_entries.append(c_qty_entry)
+            r_val = r_list[i] if i < len(r_list) else ""
+            r_q_val = rq_list[i] if i < len(rq_list) else ""
+            c_val = c_list[i] if i < len(c_list) else ""
+            c_q_val = cq_list[i] if i < len(cq_list) else ""
+            var1 = tk.StringVar(value=r_val); var2 = tk.StringVar(value=r_q_val)
+            var3 = tk.StringVar(value=c_val); var4 = tk.StringVar(value=c_q_val)
+            e1 = CopyPasteEntry(form_frame, textvariable=var1, width=50, validate="key", validatecommand=vcmd_text)
+            e2 = CopyPasteEntry(form_frame, textvariable=var2, width=6, validate="key", validatecommand=vcmd_q2)
+            e3 = CopyPasteEntry(form_frame, textvariable=var3, width=50, validate="key", validatecommand=vcmd_text)
+            e4 = CopyPasteEntry(form_frame, textvariable=var4, width=6, validate="key", validatecommand=vcmd_q3)
+            e1.grid(row=i+1, column=0, padx=5, pady=2, sticky='ew'); e2.grid(row=i+1, column=1, padx=5, pady=2, sticky='w')
+            e3.grid(row=i+1, column=2, padx=5, pady=2, sticky='ew'); e4.grid(row=i+1, column=3, padx=5, pady=2, sticky='w')
+            vars_list["reserve"].append(var1); vars_list["reserve_qty"].append(var2)
+            vars_list["consumables"].append(var3); vars_list["consumables_qty"].append(var4)
 
         def save_wh_data():
-            reserve_items = []
-            reserve_qtys = []
-            consumables_items = []
-            consumables_qtys = []
-            for i in range(30):
-                reserve_items.append(reserve_entries[i].get().strip())
-                reserve_qtys.append(reserve_qty_entries[i].get().strip())
-                consumables_items.append(consumables_entries[i].get().strip())
-                consumables_qtys.append(consumables_qty_entries[i].get().strip())
-                
-            self.state_checklist["warehouse"] = {
-                "reserve": reserve_items, "reserve_qty": reserve_qtys,
-                "consumables": consumables_items, "consumables_qty": consumables_qtys
+            data = {
+                "reserve": [v.get().strip() for v in vars_list["reserve"]],
+                "reserve_qty": [v.get().strip() for v in vars_list["reserve_qty"]],
+                "consumables": [v.get().strip() for v in vars_list["consumables"]],
+                "consumables_qty": [v.get().strip() for v in vars_list["consumables_qty"]]
             }
-            self.save_all_states(immediate=True)
+            self.state_checklist["warehouse"] = data
+            self.db.save_state("checklist", self.state_checklist) 
 
         def check_warehouse():
             save_wh_data()
-            if task_text in self.check_vars:
-                self.check_vars[task_text].set(1)
+            if task_text in self.check_vars: self.check_vars[task_text].set(1)
             self.update_progress()
+            win.unbind_all("<MouseWheel>")
             win.destroy()
             messagebox.showinfo("Склад", "Склад проверен! Задача отмечена как выполненная.", parent=self.root)
 
         def on_close_wh():
-            save_wh_data()
+            if messagebox.askyesno("Сохранение", "Сохранить изменения в окне склада перед закрытием?"):
+                save_wh_data()
+            win.unbind_all("<MouseWheel>")
             win.destroy()
 
         ttk.Button(btn_row, text="✅ Склад проверен", style='Primary.TButton', command=check_warehouse).pack(side=tk.LEFT)
         ttk.Button(btn_row, text="💾 Сохранить изменения", command=lambda: [save_wh_data(), messagebox.showinfo("Сохранение", "Изменения сохранены в базу данных.", parent=win)]).pack(side=tk.LEFT, padx=10)
-        
         win.protocol("WM_DELETE_WINDOW", on_close_wh)
 
     def open_calendar_window(self):
         win = tk.Toplevel(self.root)
-        win.title("Календарь событий")
-        win.geometry("1000x750")
-        win.minsize(900, 650)
-        win.configure(bg=self.theme_colors['bg'])
-        win.transient(self.root)
-        win.grab_set()
-
+        win.title("Календарь событий"); win.geometry("1000x750"); win.minsize(900, 650)
+        win.configure(bg=self.theme_colors['bg']); win.transient(self.root); win.grab_set()
         header = ttk.Frame(win, style='Card.TFrame', padding=(15, 10))
         header.pack(fill=tk.X, padx=15, pady=15)
         ttk.Label(header, text="📅 Календарь событий", style='Card.TLabel', font=(FONT_BOLD, 14)).pack(anchor='w')
-
         main_frame = ttk.Frame(win, style='Card.TFrame', padding=15)
         main_frame.pack(fill=tk.BOTH, expand=True, padx=15, pady=(0, 15))
-        
-        main_frame.grid_columnconfigure(0, weight=1)
-        main_frame.grid_columnconfigure(1, weight=1)
-        main_frame.grid_rowconfigure(0, weight=1)
-
+        main_frame.grid_columnconfigure(0, weight=1); main_frame.grid_columnconfigure(1, weight=1); main_frame.grid_rowconfigure(0, weight=1)
         left_frame = ttk.Frame(main_frame, style='Card.TFrame')
         left_frame.grid(row=0, column=0, sticky="nsew", padx=(0, 15))
-
-        cal = Calendar(left_frame, selectmode='day', date_pattern='yyyy-mm-dd',
-                       background=self.theme_colors['blue'], foreground='white',
-                       bordercolor=self.theme_colors['blue'], headersbackground=self.theme_colors['blue'],
-                       headersforeground='white', normalbackground='white', weekendbackground='#F2F3F5',
-                       othermonthbackground='#E6E9EB', othermonthwebackground='#E6E9EB')
+        cal = Calendar(left_frame, selectmode='day', date_pattern='yyyy-mm-dd', background=self.theme_colors['blue'], foreground='white', bordercolor=self.theme_colors['blue'], headersbackground=self.theme_colors['blue'], headersforeground='white', normalbackground='white', weekendbackground='#F2F3F5', othermonthbackground='#E6E9EB', othermonthwebackground='#E6E9EB')
         cal.pack(fill=tk.BOTH, expand=True, pady=(0, 10))
         cal.tag_config("alarm_note", background="#FFEBEE", foreground=self.theme_colors['red'])
-
         event_info_frame = ttk.Frame(left_frame, style='Card.TFrame')
         event_info_frame.pack(fill=tk.X, pady=(10, 0))
         ttk.Label(event_info_frame, text="События на выбранную дату:", style='Card.TLabel', font=(FONT_BOLD, 10)).pack(anchor='w')
         date_events_text = tk.Text(event_info_frame, height=4, bg=self.theme_colors['entry_bg'], fg=self.theme_colors['text'], relief='flat', bd=0, wrap=tk.WORD, highlightthickness=1, highlightbackground=self.theme_colors['border'])
         date_events_text.pack(fill=tk.X, pady=5)
-
         right_frame = ttk.Frame(main_frame, style='Card.TFrame')
         right_frame.grid(row=0, column=1, sticky="nsew")
-        
-        right_frame.grid_columnconfigure(0, weight=1)
-        right_frame.grid_rowconfigure(1, weight=1)
-
+        right_frame.grid_columnconfigure(0, weight=1); right_frame.grid_rowconfigure(1, weight=1)
         btn_frame = ttk.Frame(right_frame, style='Card.TFrame')
         btn_frame.grid(row=2, column=0, sticky="ew", pady=(10, 0))
-        
         def del_alarm():
             sel = alarm_listbox.curselection()
             if sel and self.alarms:
                 self.alarms.pop(sel[0])
                 self.save_all_states()
-                update_listbox()
-                update_calendar_events()
-                on_date_select(None) 
-                
+                update_listbox(); update_calendar_events(); on_date_select(None) 
         ttk.Button(btn_frame, text="🗑 Удалить выбранный", command=del_alarm).pack(fill=tk.X, ipady=3)
-
         controls_frame = ttk.Frame(right_frame, style='Card.TFrame')
         controls_frame.grid(row=0, column=0, sticky="ew", pady=(0, 10))
-
         ttk.Label(controls_frame, text="Время (ЧЧ:ММ):", style='Card.TLabel', font=(FONT_BOLD, 10)).pack(pady=(0, 5), anchor='w')
-        
         def validate_time_input(P):
             if len(P) > 5: return False
             return all(c.isdigit() or c == ':' for c in P)
-
         vcmd = (win.register(validate_time_input), '%P')
         time_entry = CopyPasteEntry(controls_frame, width=10, font=(FONT_MAIN, 12), validate="key", validatecommand=vcmd)
         time_entry.insert(0, datetime.now().strftime("%H:%M"))
         time_entry.pack(pady=5, anchor='w')
-
         def auto_format_time(event=None):
-            val = time_entry.get()
-            digits = re.sub(r'\D', '', val)
+            val = time_entry.get(); digits = re.sub(r'\D', '', val)
             if len(digits) > 4: digits = digits[:4]
-            if len(digits) >= 3:
-                new_val = f"{digits[:2]}:{digits[2:]}"
-            else:
-                new_val = digits
+            new_val = f"{digits[:2]}:{digits[2:]}" if len(digits) >= 3 else digits
             if new_val != val:
                 cursor_pos = time_entry.index(tk.INSERT)
-                time_entry.delete(0, tk.END)
-                time_entry.insert(0, new_val)
-                time_entry.icursor(cursor_pos)
-                
+                time_entry.delete(0, tk.END); time_entry.insert(0, new_val); time_entry.icursor(cursor_pos)
         time_entry.bind("<KeyRelease>", auto_format_time)
-
         ttk.Label(controls_frame, text="Заметка:", style='Card.TLabel', font=(FONT_BOLD, 10)).pack(pady=(10, 5), anchor='w')
         note_entry = CopyPasteEntry(controls_frame, width=40, font=(FONT_MAIN, 12))
         note_entry.pack(pady=5, anchor='w')
-
         freq_frame = ttk.Frame(controls_frame, style='Card.TFrame')
         freq_frame.pack(fill=tk.X, pady=10)
-        monthly_var = tk.BooleanVar()
-        weekly_var = tk.BooleanVar()
+        monthly_var = tk.BooleanVar(); weekly_var = tk.BooleanVar()
         ttk.Checkbutton(freq_frame, text="Ежемесячно", variable=monthly_var, style='TCheckbutton').pack(side=tk.LEFT, padx=(0, 10))
         ttk.Checkbutton(freq_frame, text="Еженедельно", variable=weekly_var, style='TCheckbutton').pack(side=tk.LEFT)
-
         def add_alarm():
-            date_str = cal.get_date()
-            time_str = time_entry.get().strip()
-            note = note_entry.get().strip()
-            is_monthly = monthly_var.get()
-            is_weekly = weekly_var.get()
-
-            if not note:
-                messagebox.showwarning("Внимание", "Введите текст заметки.", parent=win)
-                return
+            date_str = cal.get_date(); time_str = time_entry.get().strip(); note = note_entry.get().strip()
+            is_monthly = monthly_var.get(); is_weekly = weekly_var.get()
+            if not note: messagebox.showwarning("Внимание", "Введите текст заметки.", parent=win); return
             try:
-                alarm_dt_str = f"{date_str} {time_str}"
-                check_dt = datetime.strptime(alarm_dt_str, "%Y-%m-%d %H:%M")
+                alarm_dt_str = f"{date_str} {time_str}"; check_dt = datetime.strptime(alarm_dt_str, "%Y-%m-%d %H:%M")
                 if check_dt <= datetime.now() and not is_monthly and not is_weekly:
-                    messagebox.showwarning("Внимание", "Выберите будущее время.", parent=win)
-                    return
+                    messagebox.showwarning("Внимание", "Выберите будущее время.", parent=win); return
             except ValueError:
-                messagebox.showerror("Ошибка", "Неверный формат времени. Используйте ЧЧ:ММ", parent=win)
-                return
-
+                messagebox.showerror("Ошибка", "Неверный формат времени. Используйте ЧЧ:ММ", parent=win); return
             self.alarms.append({"datetime": alarm_dt_str, "note": note, "monthly": is_monthly, "weekly": is_weekly})
             self.alarms.sort(key=lambda x: x["datetime"])
-            self.save_all_states()
-            update_listbox()
-            update_calendar_events()
-            on_date_select(None)
+            self.save_all_states(); update_listbox(); update_calendar_events(); on_date_select(None)
             note_entry.delete(0, tk.END)
-
         ttk.Button(controls_frame, text="⏰ Установить", style='Primary.TButton', command=add_alarm).pack(pady=15, fill=tk.X)
-
         list_container = ttk.Frame(right_frame, style='Card.TFrame')
         list_container.grid(row=1, column=0, sticky="nsew")
-
         ttk.Label(list_container, text="Активные события:", style='Card.TLabel', font=(FONT_BOLD, 10)).pack(pady=(0, 5), anchor='w')
-        alarm_listbox = tk.Listbox(list_container, bg=self.theme_colors['card'], fg=self.theme_colors['text'],
-                                   selectbackground=self.theme_colors['blue'], selectforeground='white',
-                                   font=(FONT_MAIN, 10), relief='flat', highlightthickness=1,
-                                   highlightbackground=self.theme_colors['border'], highlightcolor=self.theme_colors['blue'])
+        alarm_listbox = tk.Listbox(list_container, bg=self.theme_colors['card'], fg=self.theme_colors['text'], selectbackground=self.theme_colors['blue'], selectforeground='white', font=(FONT_MAIN, 10), relief='flat', highlightthickness=1, highlightbackground=self.theme_colors['border'], highlightcolor=self.theme_colors['blue'])
         alarm_listbox.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         list_scroll = ttk.Scrollbar(list_container, orient="vertical", command=alarm_listbox.yview)
         list_scroll.pack(side=tk.RIGHT, fill=tk.Y)
         alarm_listbox.config(yscrollcommand=list_scroll.set)
-
         def update_listbox():
             alarm_listbox.delete(0, tk.END)
             if not self.alarms:
@@ -986,11 +833,8 @@ class ShiftChecklistApp:
             else:
                 alarm_listbox.config(fg=self.theme_colors['text'])
                 for alarm in self.alarms:
-                    prefix = ""
-                    if alarm.get('monthly'): prefix = "[Ежемес.] "
-                    elif alarm.get('weekly'): prefix = "[Еженед.] "
+                    prefix = "[Ежемес.] " if alarm.get('monthly') else "[Еженед.] " if alarm.get('weekly') else ""
                     alarm_listbox.insert(tk.END, f"{prefix}{alarm['datetime']} - {alarm['note']}")
-
         def update_calendar_events():
             events = cal.get_calevents()
             for ev in events: cal.calevent_remove(ev)
@@ -999,11 +843,9 @@ class ShiftChecklistApp:
                     dt = datetime.strptime(alarm["datetime"], "%Y-%m-%d %H:%M")
                     cal.calevent_create(date=dt.date(), text=f"⏰ {alarm['note']}", tags=["alarm_note"])
                 except: pass
-
         def on_date_select(e):
             selected_date_str = cal.get_date()
-            date_events_text.config(state=tk.NORMAL)
-            date_events_text.delete("1.0", tk.END)
+            date_events_text.config(state=tk.NORMAL); date_events_text.delete("1.0", tk.END)
             found = False
             for alarm in self.alarms:
                 try:
@@ -1013,23 +855,19 @@ class ShiftChecklistApp:
                         date_events_text.insert(tk.END, f"⏰ {dt.strftime('%H:%M')} {prefix}- {alarm['note']}\n")
                         found = True
                 except: pass
-            if not found:
-                date_events_text.insert(tk.END, "На эту дату событий нет.")
+            if not found: date_events_text.insert(tk.END, "На эту дату событий нет.")
             date_events_text.config(state=tk.DISABLED)
-
         cal.bind("<<CalendarSelected>>", on_date_select)
-        
-        update_listbox()
-        update_calendar_events()
-        on_date_select(None)
+        update_listbox(); update_calendar_events(); on_date_select(None)
 
     def open_cartridge_window(self):
         win = tk.Toplevel(self.root); win.title("Отчет по картриджам"); win.geometry("950x750"); win.configure(bg=self.theme_colors['bg']); win.transient(self.root); win.grab_set()
         header = ttk.Frame(win, style='Card.TFrame', padding=(15, 10)); header.pack(fill=tk.X, padx=15, pady=15)
         ttk.Label(header, text="🖨️ Учет и заказ картриджей", style='Card.TLabel', font=(FONT_BOLD, 14)).pack(anchor='w')
         today_str = datetime.now().strftime("%Y-%m-%d")
-        shift_name = self.state_checklist.get("schedule", {}).get(today_str, "Смена не назначена")
-        shift_personnel = self.state_personnel.get("shifts", {}).get(shift_name, {})
+        shifts_today = self.state_checklist.get("schedule", {}).get(today_str, [])
+        shift_name = ", ".join(shifts_today) if shifts_today else "Смена не назначена"
+        shift_personnel = self.state_personnel.get("shifts", {}).get(shifts_today[0] if shifts_today else "Смена А (Alpha)", {})
         spec1_name, spec2_name = shift_personnel.get("spec1_name", "Не указан"), shift_personnel.get("spec2_name", "Не указан")
         info_frame = ttk.Frame(win, style='Card.TFrame', padding=(15, 10)); info_frame.pack(fill=tk.X, padx=15, pady=(0, 10))
         cart_info = self.state_cartridges.get("cart_info", {"orderer": "", "obj": "", "addr": ""})
@@ -1056,17 +894,13 @@ class ShiftChecklistApp:
         headers = ["Название картриджа", "Остатки (Произв.)", "Остатки (Офис)", "Общие остатки", "Заказать (шт)"]
         widths = [45, 15, 15, 15, 15]
         for col, h in enumerate(headers): ttk.Label(table_frame, text=h, style='Card.TLabel', font=(FONT_BOLD, 10), width=widths[col], anchor='w').grid(row=0, column=col, padx=5, pady=5, sticky='w')
-        
         cart_data = self.state_cartridges.get("cartridge_data", [])
         row_refs = []
-        
         def validate_cart_input(P):
             if P == "": return True
             if P.isdigit() and len(P) <= 2: return True
             return False
-
         vcmd_cart = (win.register(validate_cart_input), '%P')
-        
         def redraw_rows():
             for r in row_refs:
                 for widget in r['widgets']: widget.destroy()
@@ -1079,16 +913,13 @@ class ShiftChecklistApp:
                 name_var = tk.StringVar(value=item.get("name", "")); prod_var = tk.StringVar(value=str(item.get("prod", 0)))
                 office_var = tk.StringVar(value=str(item.get("office", 0))); total_val = int(item.get("prod", 0)) + int(item.get("office", 0))
                 total_var = tk.StringVar(value=str(total_val)); order_var = tk.StringVar(value=str(item.get("order", 0)))
-                
                 e1 = CopyPasteEntry(row_frame, textvariable=name_var, width=45)
                 e2 = CopyPasteEntry(row_frame, textvariable=prod_var, width=12, validate="key", validatecommand=vcmd_cart)
                 e3 = CopyPasteEntry(row_frame, textvariable=office_var, width=12, validate="key", validatecommand=vcmd_cart)
                 l4 = ttk.Label(row_frame, textvariable=total_var, style=lbl_style, width=12, font=(FONT_BOLD, 10))
                 e5 = CopyPasteEntry(row_frame, textvariable=order_var, width=12, validate="key", validatecommand=vcmd_cart)
-                
                 e1.grid(row=0, column=0, padx=5, pady=2, sticky='ew'); e2.grid(row=0, column=1, padx=5, pady=2)
                 e3.grid(row=0, column=2, padx=5, pady=2); l4.grid(row=0, column=3, padx=5, pady=2, sticky='w'); e5.grid(row=0, column=4, padx=5, pady=2)
-                
                 def on_stock_change(e=None, p=prod_var, o=office_var, t=total_var, ord_v=order_var):
                     try: val_p = int(p.get() or 0)
                     except: val_p = 0
@@ -1148,9 +979,7 @@ class ShiftChecklistApp:
                 file_name = f"Заявка_картриджи_{datetime.now().strftime('%Y-%m-%d_%H-%M')}.xlsx"
                 wb.save(os.path.join(APP_DIR, file_name))
                 messagebox.showinfo("Успех", f"Заявка успешно сохранена!\nФайл: {file_name}", parent=win)
-                self.root.bind_all("<MouseWheel>", lambda e: None)
             except Exception as e: logging.error(f"Ошибка экспорта картриджей: {e}"); messagebox.showerror("Ошибка Excel", f"Не удалось создать файл:\n{str(e)}", parent=win)
-        
         def send_to_outlook():
             save_cart_data()
             items_to_order = [item for item in self.state_cartridges.get("cartridge_data", []) if item.get("order", 0) > 0]
@@ -1165,16 +994,12 @@ class ShiftChecklistApp:
             body_lines.append(""); body_lines.append("--"); body_lines.append("Данное письмо сформировано автоматически системой контроля смен 24/7.")
             body = "\r\n".join(body_lines) 
             subject = f"Заявка на закупку картриджей от {datetime.now().strftime('%d.%m.%Y')}"
-
             used_com = False
             try:
                 import win32com.client
                 outlook = win32com.client.Dispatch("Outlook.Application")
                 mail = outlook.CreateItem(0)
-                mail.To = "purchase@company.com"
-                mail.Subject = subject
-                mail.Body = body
-                mail.Display(False)
+                mail.To = "purchase@company.com"; mail.Subject = subject; mail.Body = body; mail.Display(False)
                 used_com = True
                 messagebox.showinfo("Успех", "Окно Outlook открыто с готовой заявкой.\nПроверьте данные и нажмите 'Отправить'.", parent=win)
             except Exception:
@@ -1187,11 +1012,11 @@ class ShiftChecklistApp:
                 except Exception as e:
                     logging.error(f"Ошибка открытия почтового клиента: {e}")
                     messagebox.showerror("Ошибка", f"Не удалось открыть почтовый клиент:\n{str(e)}", parent=win)
-
         def on_close():
             response = messagebox.askyesnocancel("Сохранение", "Сохранить изменения в отчете по картриджам перед закрытием?", parent=win)
             if response is None: return
             if response: save_cart_data()
+            win.unbind_all("<MouseWheel>")
             win.destroy()
         win.protocol("WM_DELETE_WINDOW", on_close)
         btn_frame = ttk.Frame(win, padding=15); btn_frame.pack(pady=10)
@@ -1203,70 +1028,161 @@ class ShiftChecklistApp:
 
     def update_current_shift_display(self):
         today_str = datetime.now().strftime("%Y-%m-%d")
-        shift_name = self.state_checklist.get("schedule", {}).get(today_str)
-        if not shift_name: shift_name = "Смена не назначена"; color = self.theme_colors['text_light']; fg_color = self.theme_colors['text']
-        else: color = SHIFT_COLORS.get(shift_name, self.theme_colors['blue']); fg_color = "white"
+        shifts = self.state_checklist.get("schedule", {}).get(today_str, [])
+        if not shifts:
+            shift_name = "Смена не назначена"; color = self.theme_colors['text_light']; fg_color = self.theme_colors['text']; primary_shift = None
+        else:
+            short_names = [SHORT_SHIFT_NAMES.get(s, s) for s in shifts]
+            shift_name = " / ".join(short_names)
+            primary_shift = None
+            for s in SHIFT_ORDER_24_7:
+                if s in shifts: primary_shift = s; break
+            if not primary_shift:
+                for s in SHIFT_ORDER_2_2:
+                    if s in shifts: primary_shift = s; break
+            if not primary_shift: primary_shift = shifts[0]
+            color = SHIFT_COLORS.get(primary_shift, self.theme_colors['blue']); fg_color = "white"
         self.shift_info_btn.config(text=shift_name, bg=color, fg=fg_color)
-        self.state_checklist["current_shift"] = shift_name if shift_name != "Смена не назначена" else "Смена А (Alpha)"
+        self.state_checklist["current_shift"] = primary_shift if shifts else "Смена А (Alpha)"
         self.populate_names_for_current_shift()
 
     def open_schedule_window(self):
         if not CALENDAR_AVAILABLE: messagebox.showwarning("Внимание", "Библиотека tkcalendar не установлена."); return
-        win = tk.Toplevel(self.root); win.title("График смен"); win.geometry("900x700"); win.configure(bg=self.theme_colors['bg']); win.transient(self.root); win.grab_set()
+        win = tk.Toplevel(self.root); win.title("График смен"); win.geometry("1000x1250"); win.configure(bg=self.theme_colors['bg']); win.transient(self.root); win.grab_set()
         main_frame = ttk.Frame(win, style='Card.TFrame', padding=15); main_frame.pack(fill=tk.BOTH, expand=True, padx=15, pady=15)
         left_frame = ttk.Frame(main_frame, style='Card.TFrame'); left_frame.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(0, 15))
         cal = Calendar(left_frame, selectmode='day', date_pattern='yyyy-mm-dd', background=self.theme_colors['blue'], foreground='white', bordercolor=self.theme_colors['blue'], headersbackground=self.theme_colors['blue'], headersforeground='white', normalbackground='white', weekendbackground='#F2F3F5', othermonthbackground='#E6E9EB', othermonthwebackground='#E6E9EB')
         cal.pack(fill=tk.BOTH, expand=True)
-        for date_str, s_name in self.state_checklist.get("schedule", {}).items():
-            if s_name in SHIFT_COLORS: cal.calevent_create(date=datetime.strptime(date_str, "%Y-%m-%d").date(), text=s_name, tags=s_name)
-        for s_name, color in SHIFT_COLORS.items(): cal.tag_config(s_name, background=color, foreground="white")
+        for s_name, color in SHIFT_COLORS.items():
+            cal.tag_config(s_name, background=color, foreground="white")
         right_frame = ttk.Frame(main_frame, style='Card.TFrame'); right_frame.pack(side=tk.RIGHT, fill=tk.Y)
-        ttk.Label(right_frame, text="Назначить график:", style='Card.TLabel', font=(FONT_BOLD, 11)).pack(pady=(0, 15))
-        
         btn_state = tk.NORMAL if self.role == "Admin" else tk.DISABLED
         if self.role != "Admin":
             ttk.Label(right_frame, text="(Только просмотр.\nТребуются права Админа)", style='Card.TLabel', foreground=self.theme_colors['red']).pack(pady=(0, 10))
-
-        def assign_shift(s_name):
+        def render_calendar_events():
+            events = cal.get_calevents()
+            for ev in events: cal.calevent_remove(ev)
+            for date_str, shifts in self.state_checklist.get("schedule", {}).items():
+                try:
+                    dt = datetime.strptime(date_str, "%Y-%m-%d").date()
+                    if not shifts: continue
+                    primary_shift = None
+                    for s in SHIFT_ORDER_24_7:
+                        if s in shifts: primary_shift = s; break
+                    if not primary_shift:
+                        for s in SHIFT_ORDER_2_2:
+                            if s in shifts: primary_shift = s; break
+                    if not primary_shift: primary_shift = shifts[0]
+                    short_texts = [SHORT_SHIFT_NAMES.get(s, s) for s in shifts]
+                    text = " / ".join(short_texts)
+                    cal.calevent_create(date=dt, text=text, tags=[primary_shift])
+                except: pass
+        def toggle_shift(s_name):
             selected_date = cal.get_date()
             if not selected_date: return
-            events = cal.get_calevents(date=datetime.strptime(selected_date, "%Y-%m-%d").date())
-            for ev in events: cal.calevent_remove(ev)
-            cal.calevent_create(datetime.strptime(selected_date, "%Y-%m-%d").date(), s_name, s_name)
-            self.state_checklist["schedule"][selected_date] = s_name; self.save_all_states()
+            shifts = self.state_checklist.get("schedule", {}).get(selected_date, [])
+            if not isinstance(shifts, list): shifts = []
+            if s_name in shifts: shifts.remove(s_name)
+            else: shifts.append(s_name)
+            if shifts: self.state_checklist["schedule"][selected_date] = shifts
+            else:
+                if selected_date in self.state_checklist.get("schedule", {}):
+                    del self.state_checklist["schedule"][selected_date]
+            self.save_all_states(); render_calendar_events(); self.update_current_shift_display()
+        ttk.Label(right_frame, text="Блок 1: Назначение смен", style='Card.TLabel', font=(FONT_BOLD, 10)).pack(anchor='w', pady=(0, 5))
         for s_name, color in SHIFT_COLORS.items():
-            btn = tk.Button(right_frame, text=s_name, bg=color, fg="white", font=(FONT_BOLD, 10), relief='flat', state=btn_state, command=lambda s=s_name: assign_shift(s))
-            btn.pack(fill=tk.X, pady=3, ipady=5)
+            btn = tk.Button(right_frame, text=s_name, bg=color, fg="white", font=(FONT_BOLD, 9), relief='flat', state=btn_state, command=lambda s=s_name: toggle_shift(s))
+            btn.pack(fill=tk.X, pady=2, ipady=4)
+        render_calendar_events()
+        ttk.Separator(right_frame, orient='horizontal').pack(fill=tk.X, pady=10)
+        ttk.Label(right_frame, text="Блок 2: Операции с днем", style='Card.TLabel', font=(FONT_BOLD, 10)).pack(anchor='w', pady=(0, 5))
         def clear_date():
             selected_date = cal.get_date()
             if not selected_date: return
             events = cal.get_calevents(date=datetime.strptime(selected_date, "%Y-%m-%d").date())
             for ev in events: cal.calevent_remove(ev)
             if selected_date in self.state_checklist.get("schedule", {}): del self.state_checklist["schedule"][selected_date]
-            self.save_all_states()
-        ttk.Button(right_frame, text="Очистить день", state=btn_state, command=clear_date).pack(fill=tk.X, pady=(15, 5), ipady=5)
-        def auto_fill():
-            schedule = self.state_checklist.get("schedule", {})
-            main_shifts_dates = {d: s for d, s in schedule.items() if s in SHIFT_ORDER_24_7}
-            if not main_shifts_dates: messagebox.showwarning("Внимание", "Сначала назначьте одну из смен 24/7 (А, Б, В, Г) на календаре.", parent=win); return
-            start_date_str = min(main_shifts_dates.keys()); start_date = datetime.strptime(start_date_str, "%Y-%m-%d").date()
-            start_shift = main_shifts_dates[start_date_str]
-            try: shift_idx = SHIFT_ORDER_24_7.index(start_shift)
-            except ValueError: shift_idx = 0
-            end_of_year = date(start_date.year, 12, 31); current_date = start_date + timedelta(days=1)
+            self.save_all_states(); self.update_current_shift_display()
+        ttk.Button(right_frame, text="Очистить выбранный день", state=btn_state, command=clear_date).pack(fill=tk.X, pady=2, ipady=5)
+        ttk.Separator(right_frame, orient='horizontal').pack(fill=tk.X, pady=10)
+        ttk.Label(right_frame, text="Блок 3: Глобальные операции", style='Card.TLabel', font=(FONT_BOLD, 10)).pack(anchor='w', pady=(0, 5))
+        def reset_all_schedule():
+            if not messagebox.askyesno("Сброс графика", "Вы уверены, что хотите ПОЛНОСТЬЮ сбросить весь график смен?", parent=win): return
+            schedule_dates = list(self.state_checklist.get("schedule", {}).keys())
+            for date_str in schedule_dates:
+                try:
+                    dt = datetime.strptime(date_str, "%Y-%m-%d").date()
+                    events = cal.get_calevents(date=dt)
+                    for ev in events: cal.calevent_remove(ev)
+                except: pass
+            self.state_checklist["schedule"] = {}
+            self.save_all_states(); self.update_current_shift_display()
+            messagebox.showinfo("Сброс выполнен", "График полностью очищен.", parent=win)
+        ttk.Button(right_frame, text="🗑 Сбросить весь график", state=btn_state, command=reset_all_schedule).pack(fill=tk.X, pady=2, ipady=5)
+        ttk.Separator(right_frame, orient='horizontal').pack(fill=tk.X, pady=10)
+        ttk.Label(right_frame, text="Блок 4: Автозаполнение", style='Card.TLabel', font=(FONT_BOLD, 10)).pack(anchor='w', pady=(0, 5))
+        def auto_fill_24_7():
+            selected_date_str = cal.get_date()
+            if not selected_date_str: return
+            start_date = datetime.strptime(selected_date_str, "%Y-%m-%d").date()
+            shifts_today = self.state_checklist.get("schedule", {}).get(selected_date_str, [])
+            start_shift = next((s for s in shifts_today if s in SHIFT_ORDER_24_7), SHIFT_ORDER_24_7[0])
+            shift_idx = SHIFT_ORDER_24_7.index(start_shift)
+            current_date = start_date; end_of_year = date(start_date.year, 12, 31)
             while current_date <= end_of_year:
                 date_str = current_date.strftime("%Y-%m-%d")
-                if date_str not in schedule or schedule.get(date_str) not in ALL_SHIFTS:
-                    shift_idx = (shift_idx + 1) % 4; new_shift = SHIFT_ORDER_24_7[shift_idx]
-                    self.state_checklist["schedule"][date_str] = new_shift
-                    events = cal.get_calevents(date=current_date)
-                    for ev in events: cal.calevent_remove(ev)
-                    cal.calevent_create(current_date, new_shift, new_shift)
+                shifts = self.state_checklist.get("schedule", {}).get(date_str, [])
+                if not isinstance(shifts, list): shifts = []
+                shifts = [s for s in shifts if s not in SHIFT_ORDER_24_7]
+                shifts.append(SHIFT_ORDER_24_7[shift_idx])
+                self.state_checklist["schedule"][date_str] = shifts
+                shift_idx = (shift_idx + 1) % 4
                 current_date += timedelta(days=1)
-            self.save_all_states(); self.update_current_shift_display()
-            messagebox.showinfo("Успех", "График 24/7 автоматически заполнен до конца года (дни с графиками 2/2 и 5/2 пропущены)!", parent=win)
-        ttk.Button(right_frame, text="Автозаполнение 24/7", style='Primary.TButton', state=btn_state, command=auto_fill).pack(fill=tk.X, pady=(15, 5), ipady=10)
-        ttk.Button(right_frame, text="Закрыть", command=lambda: [self.update_current_shift_display(), win.destroy()]).pack(fill=tk.X, pady=5, ipady=5, side=tk.BOTTOM)
+            self.save_all_states(); render_calendar_events(); self.update_current_shift_display()
+            messagebox.showinfo("Успех", "График 24/7 автоматически заполнен до конца года!", parent=win)
+        ttk.Button(right_frame, text="Автозаполнение 24/7", style='Primary.TButton', state=btn_state, command=auto_fill_24_7).pack(fill=tk.X, pady=2, ipady=7)
+        def auto_fill_2_2():
+            selected_date_str = cal.get_date()
+            if not selected_date_str: return
+            start_date = datetime.strptime(selected_date_str, "%Y-%m-%d").date()
+            shifts_today = self.state_checklist.get("schedule", {}).get(selected_date_str, [])
+            start_shift = next((s for s in shifts_today if "2/2" in s), SHIFT_ORDER_2_2[0])
+            shift_idx = SHIFT_ORDER_2_2.index(start_shift)
+            days_in_cycle = 0; current_date = start_date; end_of_year = date(start_date.year, 12, 31)
+            while current_date <= end_of_year:
+                date_str = current_date.strftime("%Y-%m-%d")
+                shifts = self.state_checklist.get("schedule", {}).get(date_str, [])
+                if not isinstance(shifts, list): shifts = []
+                shifts = [s for s in shifts if "2/2" not in s]
+                shifts.append(SHIFT_ORDER_2_2[shift_idx])
+                self.state_checklist["schedule"][date_str] = shifts
+                days_in_cycle += 1
+                if days_in_cycle == 2:
+                    days_in_cycle = 0
+                    shift_idx = (shift_idx + 1) % 2
+                current_date += timedelta(days=1)
+            self.save_all_states(); render_calendar_events(); self.update_current_shift_display()
+            messagebox.showinfo("Успех", "График 2/2 автоматически заполнен до конца года!", parent=win)
+        ttk.Button(right_frame, text="Автозаполнение 2/2", style='Primary.TButton', state=btn_state, command=auto_fill_2_2).pack(fill=tk.X, pady=2, ipady=7)
+        def auto_fill_5_2():
+            selected_date_str = cal.get_date()
+            if not selected_date_str: return
+            start_date = datetime.strptime(selected_date_str, "%Y-%m-%d").date()
+            current_date = start_date; end_of_year = date(start_date.year, 12, 31)
+            s_name = "Смена 5/2 (08:00-17:00)"
+            while current_date <= end_of_year:
+                if current_date.weekday() < 5:
+                    date_str = current_date.strftime("%Y-%m-%d")
+                    shifts = self.state_checklist.get("schedule", {}).get(date_str, [])
+                    if not isinstance(shifts, list): shifts = []
+                    if s_name not in shifts:
+                        shifts.append(s_name)
+                        self.state_checklist["schedule"][date_str] = shifts
+                current_date += timedelta(days=1)
+            self.save_all_states(); render_calendar_events(); self.update_current_shift_display()
+            messagebox.showinfo("Успех", "График 5/2 автоматически заполнен с Пн по Пт до конца года!", parent=win)
+        ttk.Button(right_frame, text="Автозаполнение 5/2", style='Primary.TButton', state=btn_state, command=auto_fill_5_2).pack(fill=tk.X, pady=2, ipady=7)
+        ttk.Button(right_frame, text="Закрыть", command=lambda: [self.update_current_shift_display(), win.destroy()]).pack(fill=tk.X, pady=(20, 5), ipady=5, side=tk.BOTTOM)
 
     def quick_routine(self):
         for task_data_list in CHECKLIST_DATA.values():
@@ -1311,13 +1227,21 @@ class ShiftChecklistApp:
             ttk.Label(shift_frame, text="Специалист ТП 2:", style='Card.TLabel').grid(row=2, column=0, padx=5, pady=5, sticky='w')
             spec2_var = tk.StringVar(); spec2_entry = CopyPasteEntry(shift_frame, textvariable=spec2_var, width=30); spec2_entry.grid(row=2, column=1, padx=5, pady=5)
             spec2_var.set(self.state_personnel.get("shifts", {}).get(shift_name, {}).get("spec2_name", "")); entries[(shift_name, "spec2")] = spec2_var
-        def save_personnel():
-            if "shifts" not in self.state_personnel: self.state_personnel["shifts"] = {}
-            for shift_name in ALL_SHIFTS: self.state_personnel["shifts"][shift_name] = {"spec1_name": entries[(shift_name, "spec1")].get(), "spec2_name": entries[(shift_name, "spec2")].get()}
-            self.save_all_states(); self.populate_names_for_current_shift(); win.destroy()
-        win.protocol("WM_DELETE_WINDOW", save_personnel)
+        def on_personnel_close():
+            if messagebox.askyesno("Сохранение", "Сохранить изменения в персонале перед закрытием?", parent=win):
+                if "shifts" not in self.state_personnel: self.state_personnel["shifts"] = {}
+                for shift_name in ALL_SHIFTS: 
+                    self.state_personnel["shifts"][shift_name] = {
+                        "spec1_name": entries[(shift_name, "spec1")].get(), 
+                        "spec2_name": entries[(shift_name, "spec2")].get()
+                    }
+                self.save_all_states()
+                self.populate_names_for_current_shift()
+            win.unbind_all("<MouseWheel>")
+            win.destroy()
+        win.protocol("WM_DELETE_WINDOW", on_personnel_close)
         btn_frame = ttk.Frame(win, padding=15); btn_frame.pack(pady=10)
-        ttk.Button(btn_frame, text="💾 Сохранить и закрыть", style='Primary.TButton', command=save_personnel).pack()
+        ttk.Button(btn_frame, text="💾 Сохранить и закрыть", style='Primary.TButton', command=on_personnel_close).pack()
 
     def populate_names_for_current_shift(self):
         current_shift = self.state_checklist.get("current_shift", "Смена А (Alpha)")
@@ -1341,16 +1265,16 @@ class ShiftChecklistApp:
                 row_frame.grid_columnconfigure(1, weight=0)              
                 row_frame.grid_columnconfigure(2, weight=1)              
                 row_frame.grid_columnconfigure(3, weight=0, minsize=130) 
-                
                 is_checked = self.state_checklist.get(task_text, 0)
                 var = tk.IntVar(value=is_checked)
                 self.check_vars[task_text] = var
-                
                 role_color = self.theme_colors['blue'] if "Специалист" in role else self.theme_colors['text_light']
                 ttk.Label(row_frame, text=f"[{role}]", style=lbl_style, foreground=role_color, font=(FONT_MAIN, 9), width=18, anchor='w').grid(row=0, column=0, padx=10, sticky='w')
-                
-                # Логика склада упразднена здесь, теперь это обычная галочка
-                if needs_link:
+                if needs_link == "warehouse":
+                    ttk.Label(row_frame, text="", style=lbl_style).grid(row=0, column=1, padx=(0, 10), sticky='w')
+                    ttk.Label(row_frame, text=task_text, style=lbl_style, anchor='w').grid(row=0, column=2, padx=5, sticky='ew')
+                    ttk.Label(row_frame, text="", style=lbl_style).grid(row=0, column=3, padx=10, sticky='e')
+                elif needs_link:
                     cb = ttk.Checkbutton(row_frame, variable=var, style=cb_style, command=lambda v=var: self.on_checkbox_toggle(v))
                     cb.grid(row=0, column=1, padx=(0, 10), sticky='w')
                     ttk.Label(row_frame, text=task_text, style=lbl_style, anchor='w').grid(row=0, column=2, padx=5, sticky='ew')
@@ -1408,33 +1332,33 @@ class ShiftChecklistApp:
             entry.bind("<Up>", lambda e, idx=i: entry_list[idx-1].focus_set() if idx > 0 else None)
             entry.bind("<Down>", lambda e, idx=i: entry_list[idx+1].focus_set() if idx < len(entry_list)-1 else None)
         form_frame.grid_columnconfigure(0, weight=1); form_frame.grid_columnconfigure(1, weight=1)
-        
         def save_links():
             links_data = [{"url": v.get().strip(), "status": row_statuses[i]} for i, v in enumerate(entry_vars) if v.get().strip()]
             self.state_checklist["links"][task_text] = links_data
             if task_text in self.link_buttons: self.link_buttons[task_text].config(text=f"🔗 Заявки ({len(links_data)})")
-            self.save_all_states(); self.render_checklist(); win.destroy()
-            
+            self.save_all_states(); self.render_checklist()
+            win.unbind_all("<MouseWheel>")
+            win.destroy()
         def apply_status(target_task, status_name):
             idx = self.last_focused_entry_idx
             if idx is None: messagebox.showwarning("Внимание", "Выберите строку с ссылкой (кликните по ней).", parent=win); return
             link = entry_list[idx].get().strip()
             if not link: messagebox.showwarning("Внимание", "Выбранная строка пуста.", parent=win); return
-            
-            # 1. Добавляем в целевой блок (Блок 6)
             current_target_links = self.state_checklist.get("links", {}).get(target_task, [])
             if not isinstance(current_target_links, list): current_target_links = []
-            if not any(item.get("url") == link for item in current_target_links if isinstance(item, dict)):
+            link_exists = False
+            for item in current_target_links:
+                if isinstance(item, dict) and item.get("url") == link:
+                    item["status"] = status_name
+                    link_exists = True
+                    break
+            if not link_exists:
                 current_target_links.append({"url": link, "status": status_name})
-                self.state_checklist["links"][target_task] = current_target_links
-                
-            # 2. Удаляем из текущего блока (перемещение)
+            self.state_checklist["links"][target_task] = current_target_links
             if task_text != target_task:
                 current_task_links = self.state_checklist.get("links", {}).get(task_text, [])
                 if not isinstance(current_task_links, list): current_task_links = []
                 self.state_checklist["links"][task_text] = [item for item in current_task_links if not (isinstance(item, dict) and item.get("url") == link)]
-            
-            # 3. Трекинг времени для аналитики
             try:
                 cursor = self.db.conn.cursor()
                 current_shift_name = self.state_checklist.get("current_shift", "Н/Д")
@@ -1454,21 +1378,15 @@ class ShiftChecklistApp:
                 self.db.conn.commit()
             except Exception as e:
                 logging.error(f"Ошибка трекинга времени: {e}")
-                
             self.save_all_states()
-            
-            # 4. Обновляем UI (очищаем поле и обновляем счетчики на кнопках)
             entry_list[idx].delete(0, tk.END)
             entry_list[idx].config(style='TEntry')
             row_statuses[idx] = "new"
-            
             if target_task in self.link_buttons:
                 self.link_buttons[target_task].config(text=f"🔗 Заявки ({len(self.state_checklist['links'][target_task])})")
             if task_text in self.link_buttons:
                 self.link_buttons[task_text].config(text=f"🔗 Заявки ({len(self.state_checklist['links'][task_text])})")
-                
             if idx < len(entry_list) - 1: entry_list[idx+1].focus_set()
-
         btn_frame = ttk.Frame(win, padding=15); btn_frame.pack(pady=10)
         ttk.Label(btn_frame, text="Действия с выбранной строкой:", style='Card.TLabel', font=(FONT_BOLD, 10)).pack(side=tk.LEFT, padx=5)
         ttk.Button(btn_frame, text="⏳ В работе", command=lambda: apply_status(TARGET_IN_PROGRESS, "in_progress")).pack(side=tk.LEFT, padx=5)
@@ -1492,82 +1410,67 @@ class ShiftChecklistApp:
         win = tk.Toplevel(self.root); win.title("Аналитика и эффективность"); win.geometry("1000x750"); win.configure(bg=self.theme_colors['bg']); win.transient(self.root); win.grab_set()
         header = ttk.Frame(win, style='Card.TFrame', padding=(15, 10)); header.pack(fill=tk.X, padx=15, pady=15)
         ttk.Label(header, text="📊 Аналитика смен", style='Card.TLabel', font=(FONT_BOLD, 14)).pack(anchor='w')
-        
         try:
             cursor = self.db.conn.cursor()
-            
             cursor.execute("SELECT date, SUM(closed_tickets) as t FROM shift_stats GROUP BY date ORDER BY date DESC LIMIT 30")
             rows = cursor.fetchall()
             dates = [r["date"] for r in rows][::-1] 
             tickets = [r["t"] or 0 for r in rows][::-1]
-            
             cursor.execute("SELECT display_id, duration_minutes FROM ticket_stats WHERE duration_minutes > 0 ORDER BY duration_minutes DESC LIMIT 5")
             rows = cursor.fetchall()
             top_ids = [r["display_id"] or "N/A" for r in rows]
             top_times = [r["duration_minutes"] or 0 for r in rows]
-
             cursor.execute("SELECT shift_name, AVG(readiness) as avg_r FROM shift_stats GROUP BY shift_name")
             rows = cursor.fetchall()
             shifts = [r["shift_name"] or "N/A" for r in rows]
             avg_readiness = [r["avg_r"] or 0 for r in rows]
-
             if self.current_theme == 'dark':
                 plt.rcParams.update({
-                    "figure.facecolor": "#2B2B2B",
-                    "axes.facecolor": "#1E1E1E",
-                    "axes.labelcolor": "#FFFFFF",
-                    "xtick.color": "#FFFFFF",
-                    "ytick.color": "#FFFFFF",
-                    "text.color": "#FFFFFF",
+                    "figure.facecolor": "#2B2B2B", "axes.facecolor": "#1E1E1E",
+                    "axes.labelcolor": "#FFFFFF", "xtick.color": "#FFFFFF",
+                    "ytick.color": "#FFFFFF", "text.color": "#FFFFFF",
                     "axes.edgecolor": "#444444"
                 })
             else:
                 plt.rcParams.update({
-                    "figure.facecolor": "#FFFFFF",
-                    "axes.facecolor": "#FFFFFF",
-                    "axes.labelcolor": "#000000",
-                    "xtick.color": "#000000",
-                    "ytick.color": "#000000",
-                    "text.color": "#000000",
+                    "figure.facecolor": "#FFFFFF", "axes.facecolor": "#FFFFFF",
+                    "axes.labelcolor": "#000000", "xtick.color": "#000000",
+                    "ytick.color": "#000000", "text.color": "#000000",
                     "axes.edgecolor": "#E6E9EB"
                 })
-
             fig, axes = plt.subplots(3, 1, figsize=(10, 8), tight_layout=True)
-            
             if dates:
                 axes[0].bar(dates, tickets, color=self.theme_colors['blue'])
                 axes[0].set_title('Количество закрытых заявок (за последние 30 дней)', fontsize=11)
-                axes[0].set_ylabel('Заявки (шт)')
-                axes[0].set_xticks(range(len(dates)))
+                axes[0].set_ylabel('Заявки (шт)'); axes[0].set_xticks(range(len(dates)))
                 axes[0].tick_params(axis='x', rotation=45, labelsize=8)
             else:
                 axes[0].text(0.5, 0.5, "Нет данных по заявкам", ha='center', va='center')
                 axes[0].set_title('Количество закрытых заявок')
-
             if top_ids:
                 axes[1].barh(top_ids, top_times, color=self.theme_colors['red'])
                 axes[1].set_title('Топ-5 самых долгих заявок (в минутах)', fontsize=11)
-                axes[1].set_xlabel('Время решения (мин)')
-                axes[1].invert_yaxis()
+                axes[1].set_xlabel('Время решения (мин)'); axes[1].invert_yaxis()
             else:
                 axes[1].text(0.5, 0.5, "Нет данных по времени заявок", ha='center', va='center')
                 axes[1].set_title('Топ-5 самых долгих заявок')
-
             if shifts:
                 axes[2].bar(shifts, avg_readiness, color=self.theme_colors['green'])
                 axes[2].set_title('Средний процент готовности смены к 08:00', fontsize=11)
-                axes[2].set_ylabel('Готовность %')
-                axes[2].set_ylim(0, 100)
+                axes[2].set_ylabel('Готовность %'); axes[2].set_ylim(0, 100)
             else:
                 axes[2].text(0.5, 0.5, "Нет данных по готовности", ha='center', va='center')
                 axes[2].set_title('Средний процент готовности')
-
             canvas = FigureCanvasTkAgg(fig, master=win)
             canvas.draw()
             canvas.get_tk_widget().pack(fill=tk.BOTH, expand=True, padx=15, pady=15)
         except Exception as e:
             logging.error(f"Ошибка открытия аналитики: {e}")
             messagebox.showerror("Ошибка", f"Не удалось построить графики:\n{str(e)}", parent=win)
+        def on_analytics_close():
+            plt.close('all')
+            win.destroy()
+        win.protocol("WM_DELETE_WINDOW", on_analytics_close)
 
     def export_to_excel(self, is_draft=False):
         if not EXCEL_AVAILABLE: return True
@@ -1656,48 +1559,37 @@ class ShiftChecklistApp:
                 c1.alignment = Alignment(horizontal="left", vertical="center", wrap_text=True)
                 c2.alignment = center_align; c3.alignment = center_align; c4.alignment = center_align; c5.alignment = center_align
                 r_num += 1
-            
-            # --- ЭКСПОРТ СКЛАДА В EXCEL (4 колонки) ---
             wh_start_row = r_num + 2
             ws.merge_cells(start_row=wh_start_row, start_column=1, end_row=wh_start_row, end_column=8)
             wh_header = ws.cell(row=wh_start_row, column=1, value="Склад: Оперативный резерв и расходники:")
             wh_header.fill = header_fill; wh_header.font = header_font; wh_header.alignment = center_align
-            
             wh_col_header_row = wh_start_row + 1
-            headers_wh = ["Оперативный резерв", "Кол-во (шт)", "Расходники", "Кол-во (шт)"]
+            headers_wh = ["Оперативный резерв", "Кол-во", "Расходники", "Кол-во"]
             for col_num, h in enumerate(headers_wh, 1):
                 cell = ws.cell(row=wh_col_header_row, column=col_num, value=h)
                 cell.font = header_font; cell.fill = header_fill; cell.alignment = center_align; cell.border = thin_border
-            
             wh_data = self.state_checklist.get("warehouse", {"reserve": [], "reserve_qty": [], "consumables": [], "consumables_qty": []})
-            reserve_list = wh_data.get("reserve", [])
-            reserve_qty_list = wh_data.get("reserve_qty", [])
-            consumables_list = wh_data.get("consumables", [])
-            consumables_qty_list = wh_data.get("consumables_qty", [])
-            max_wh_rows = max(len(reserve_list), len(reserve_qty_list), len(consumables_list), len(consumables_qty_list))
-            
+            r_list = wh_data.get("reserve", [])
+            r_q_list = wh_data.get("reserve_qty", [])
+            c_list = wh_data.get("consumables", [])
+            c_q_list = wh_data.get("consumables_qty", [])
             wh_r = wh_col_header_row + 1
-            for i in range(max_wh_rows):
-                r_item = reserve_list[i] if i < len(reserve_list) else ""
-                r_qty = reserve_qty_list[i] if i < len(reserve_qty_list) else ""
-                c_item = consumables_list[i] if i < len(consumables_list) else ""
-                c_qty = consumables_qty_list[i] if i < len(consumables_qty_list) else ""
-                
-                if not r_item and not r_qty and not c_item and not c_qty:
-                    continue
-                
-                c1 = ws.cell(row=wh_r, column=1, value=r_item)
-                c2 = ws.cell(row=wh_r, column=2, value=r_qty)
-                c3 = ws.cell(row=wh_r, column=3, value=c_item)
-                c4 = ws.cell(row=wh_r, column=4, value=c_qty)
-                for c in (c1, c2, c3, c4): c.border = thin_border
-                c1.alignment = Alignment(horizontal="left", vertical="center", wrap_text=True)
-                c2.alignment = center_align
-                c3.alignment = Alignment(horizontal="left", vertical="center", wrap_text=True)
-                c4.alignment = center_align
+            for i in range(30):
+                r1 = r_list[i] if i < len(r_list) else ""
+                r2 = r_q_list[i] if i < len(r_q_list) else ""
+                c1 = c_list[i] if i < len(c_list) else ""
+                c2 = c_q_list[i] if i < len(c_q_list) else ""
+                if not r1 and not r2 and not c1 and not c2: continue 
+                cell1 = ws.cell(row=wh_r, column=1, value=r1)
+                cell2 = ws.cell(row=wh_r, column=2, value=r2)
+                cell3 = ws.cell(row=wh_r, column=3, value=c1)
+                cell4 = ws.cell(row=wh_r, column=4, value=c2)
+                for c in (cell1, cell2, cell3, cell4): c.border = thin_border
+                cell1.alignment = Alignment(horizontal="left", vertical="center", wrap_text=True)
+                cell2.alignment = center_align
+                cell3.alignment = Alignment(horizontal="left", vertical="center", wrap_text=True)
+                cell4.alignment = center_align
                 wh_r += 1
-            # --------------------------------------
-
             ws.column_dimensions['A'].width = 30; ws.column_dimensions['B'].width = 45; ws.column_dimensions['C'].width = 20
             ws.column_dimensions['D'].width = 15; ws.column_dimensions['E'].width = 20; ws.column_dimensions['F'].width = 15
             ws.column_dimensions['G'].width = 25; ws.column_dimensions['H'].width = 25
@@ -1726,14 +1618,12 @@ class ShiftChecklistApp:
 
     def save_and_exit(self):
         self.save_all_states(immediate=True)
-        
         try:
             closed_tickets = 0
             for task, links in self.state_checklist.get("links", {}).items():
                 for l in links:
                     if isinstance(l, dict) and l.get("status") == "done":
                         closed_tickets += 1
-            
             cursor = self.db.conn.cursor()
             cursor.execute("INSERT INTO shift_stats (date, shift_name, readiness, closed_tickets) VALUES (?, ?, ?, ?)",
                            (datetime.now().strftime("%Y-%m-%d %H:%M"), self.state_checklist.get("current_shift", "Н/Д"), float(self.progress_var.get()), closed_tickets))
@@ -1758,24 +1648,19 @@ class ShiftChecklistApp:
         target_task = "Проверка Jira (Service Desk)"
         block1_links = self.state_checklist.get("links", {}).get(target_task, [])
         if not isinstance(block1_links, list): block1_links = []
-        
         b1_dicts = []
         for item in block1_links:
             if isinstance(item, dict): b1_dicts.append(item)
             elif isinstance(item, str) and item.strip(): b1_dicts.append({"url": item, "status": "new"})
-            
         existing_urls = [item.get("url") for item in b1_dicts]
         for url in links_for_next_shift:
             if url not in existing_urls:
                 b1_dicts.append({"url": url, "status": "new"})
                 existing_urls.append(url)
-                
         self.state_checklist["links"][target_task] = b1_dicts
         self.save_all_states(immediate=True)
-        
         if target_task in self.link_buttons: 
             self.link_buttons[target_task].config(text=f"🔗 Заявки ({len(b1_dicts)})")
-            
         if self.progress_var.get() < 100:
             if not messagebox.askyesno("Внимание!", f"Смена выполнена только на {int(self.progress_var.get())}%.\nВы уверены, что хотите выгрузить отчет и закрыть программу?"): return
         if self.export_to_excel(is_draft=False):
@@ -1784,10 +1669,8 @@ class ShiftChecklistApp:
 if __name__ == "__main__":
     root = tk.Tk()
     root.withdraw()
-    
     login = LoginWindow(root)
     root.wait_window(login)
-    
     if login.role:
         app = ShiftChecklistApp(root, login.role, login.user_name)
         root.deiconify()
