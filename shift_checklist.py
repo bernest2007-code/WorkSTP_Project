@@ -648,6 +648,7 @@ class ShiftChecklistApp:
     def save_progress(self):
         self.save_all_states(immediate=True)
         messagebox.showinfo("Сохранение", "Прогресс успешно сохранен в базу данных.", parent=self.root)
+        
     # --- ОКОШКО СКЛАДА ---
     def open_warehouse_window(self, task_text):
         win = tk.Toplevel(self.root)
@@ -860,8 +861,9 @@ class ShiftChecklistApp:
         cal.bind("<<CalendarSelected>>", on_date_select)
         update_listbox(); update_calendar_events(); on_date_select(None)
 
+    # --- ИСПРАВЛЕННОЕ ОКНО КАРТРИДЖЕЙ (СТРОГОЕ ВЫРАВНИВАНИЕ ЗАГОЛОВКОВ И СТРОК) ---
     def open_cartridge_window(self):
-        win = tk.Toplevel(self.root); win.title("Отчет по картриджам"); win.geometry("950x750"); win.configure(bg=self.theme_colors['bg']); win.transient(self.root); win.grab_set()
+        win = tk.Toplevel(self.root); win.title("Отчет по картриджам"); win.geometry("1250x850"); win.configure(bg=self.theme_colors['bg']); win.transient(self.root); win.grab_set()
         header = ttk.Frame(win, style='Card.TFrame', padding=(15, 10)); header.pack(fill=tk.X, padx=15, pady=15)
         ttk.Label(header, text="🖨️ Учет и заказ картриджей", style='Card.TLabel', font=(FONT_BOLD, 14)).pack(anchor='w')
         today_str = datetime.now().strftime("%Y-%m-%d")
@@ -881,6 +883,7 @@ class ShiftChecklistApp:
         obj_entry = CopyPasteEntry(info_frame, width=30); obj_entry.grid(row=3, column=1, padx=5, pady=5); obj_entry.insert(0, cart_info.get("obj", ""))
         ttk.Label(info_frame, text="Адрес:", style='Card.TLabel', font=(FONT_BOLD, 10)).grid(row=4, column=0, padx=5, pady=5, sticky='w')
         addr_entry = CopyPasteEntry(info_frame, width=30); addr_entry.grid(row=4, column=1, padx=5, pady=5); addr_entry.insert(0, cart_info.get("addr", ""))
+        
         table_container = ttk.Frame(win); table_container.pack(fill=tk.BOTH, expand=True, padx=15, pady=(0, 10))
         canvas = tk.Canvas(table_container, bg=self.theme_colors['bg'], highlightthickness=0)
         scrollbar = ttk.Scrollbar(table_container, orient="vertical", command=canvas.yview)
@@ -891,9 +894,30 @@ class ShiftChecklistApp:
         canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True); scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
         def _on_mousewheel(event): canvas.yview_scroll(int(-1*(event.delta/120)), "units")
         win.bind_all("<MouseWheel>", _on_mousewheel)
-        headers = ["Название картриджа", "Остатки (Произв.)", "Остатки (Офис)", "Общие остатки", "Заказать (шт)"]
-        widths = [45, 15, 15, 15, 15]
-        for col, h in enumerate(headers): ttk.Label(table_frame, text=h, style='Card.TLabel', font=(FONT_BOLD, 10), width=widths[col], anchor='w').grid(row=0, column=col, padx=5, pady=5, sticky='w')
+        
+        # --- ЭКСПЕРТНОЕ ВЫРАВНИВАНИЕ КОЛОНОК (СИНХРОНИЗАЦИЯ ЗАГОЛОВКОВ И ДАННЫХ) ---
+        # 1. Задаем пропорции для родительского контейнера
+        table_frame.grid_columnconfigure(0, weight=3, minsize=350)
+        table_frame.grid_columnconfigure(1, weight=1, minsize=130)
+        table_frame.grid_columnconfigure(2, weight=1, minsize=130)
+        table_frame.grid_columnconfigure(3, weight=1, minsize=130)
+        table_frame.grid_columnconfigure(4, weight=1, minsize=130)
+        
+        # 2. Создаем отдельный фрейм для заголовков (как вы и предложили!)
+        header_frame = ttk.Frame(table_frame, style='Card.TFrame')
+        header_frame.grid(row=0, column=0, columnspan=5, sticky='ew', padx=2, pady=(0, 5))
+        
+        # 3. Задаем ему АБСОЛЮТНО ИДЕНТИЧНЫЕ пропорции
+        header_frame.grid_columnconfigure(0, weight=3, minsize=350)
+        header_frame.grid_columnconfigure(1, weight=1, minsize=130)
+        header_frame.grid_columnconfigure(2, weight=1, minsize=130)
+        header_frame.grid_columnconfigure(3, weight=1, minsize=130)
+        header_frame.grid_columnconfigure(4, weight=1, minsize=130)
+        
+        headers = ["Название картриджа", "Остатки (Производство)", "Остатки (Офис)", "Общие остатки", "Заказать (шт)"]
+        for col, h in enumerate(headers): 
+            ttk.Label(header_frame, text=h, style='Card.TLabel', font=(FONT_BOLD, 10), anchor='center').grid(row=0, column=col, padx=5, pady=5, sticky='ew')
+            
         cart_data = self.state_cartridges.get("cartridge_data", [])
         row_refs = []
         def validate_cart_input(P):
@@ -901,25 +925,41 @@ class ShiftChecklistApp:
             if P.isdigit() and len(P) <= 2: return True
             return False
         vcmd_cart = (win.register(validate_cart_input), '%P')
+        
         def redraw_rows():
             for r in row_refs:
                 for widget in r['widgets']: widget.destroy()
             row_refs.clear()
+            
+            # Строки начинаются с row=1, так как row=0 теперь занимает header_frame
             for i, item in enumerate(cart_data, start=1):
                 row_style = 'Card.TFrame' if i % 2 != 0 else 'Alt.TFrame'
                 lbl_style = 'Card.TLabel' if i % 2 != 0 else 'Alt.TLabel'
                 row_frame = ttk.Frame(table_frame, style=row_style)
                 row_frame.grid(row=i, column=0, columnspan=5, sticky='ew', padx=2, pady=1)
+                
+                # 4. Задаем строкам АБСОЛЮТНО ИДЕНТИЧНЫЕ пропорции
+                row_frame.grid_columnconfigure(0, weight=3, minsize=350)
+                row_frame.grid_columnconfigure(1, weight=1, minsize=130)
+                row_frame.grid_columnconfigure(2, weight=1, minsize=130)
+                row_frame.grid_columnconfigure(3, weight=1, minsize=130)
+                row_frame.grid_columnconfigure(4, weight=1, minsize=130)
+                
                 name_var = tk.StringVar(value=item.get("name", "")); prod_var = tk.StringVar(value=str(item.get("prod", 0)))
                 office_var = tk.StringVar(value=str(item.get("office", 0))); total_val = int(item.get("prod", 0)) + int(item.get("office", 0))
                 total_var = tk.StringVar(value=str(total_val)); order_var = tk.StringVar(value=str(item.get("order", 0)))
-                e1 = CopyPasteEntry(row_frame, textvariable=name_var, width=45)
-                e2 = CopyPasteEntry(row_frame, textvariable=prod_var, width=12, validate="key", validatecommand=vcmd_cart)
-                e3 = CopyPasteEntry(row_frame, textvariable=office_var, width=12, validate="key", validatecommand=vcmd_cart)
-                l4 = ttk.Label(row_frame, textvariable=total_var, style=lbl_style, width=12, font=(FONT_BOLD, 10))
-                e5 = CopyPasteEntry(row_frame, textvariable=order_var, width=12, validate="key", validatecommand=vcmd_cart)
-                e1.grid(row=0, column=0, padx=5, pady=2, sticky='ew'); e2.grid(row=0, column=1, padx=5, pady=2)
-                e3.grid(row=0, column=2, padx=5, pady=2); l4.grid(row=0, column=3, padx=5, pady=2, sticky='w'); e5.grid(row=0, column=4, padx=5, pady=2)
+                
+                e1 = CopyPasteEntry(row_frame, textvariable=name_var)
+                e1.grid(row=0, column=0, padx=5, pady=2, sticky='ew')
+                e2 = CopyPasteEntry(row_frame, textvariable=prod_var, justify='center', validate="key", validatecommand=vcmd_cart)
+                e2.grid(row=0, column=1, padx=5, pady=2, sticky='ew')
+                e3 = CopyPasteEntry(row_frame, textvariable=office_var, justify='center', validate="key", validatecommand=vcmd_cart)
+                e3.grid(row=0, column=2, padx=5, pady=2, sticky='ew')
+                l4 = ttk.Label(row_frame, textvariable=total_var, style=lbl_style, font=(FONT_BOLD, 10), justify='center', anchor='center')
+                l4.grid(row=0, column=3, padx=5, pady=2, sticky='ew')
+                e5 = CopyPasteEntry(row_frame, textvariable=order_var, justify='center', validate="key", validatecommand=vcmd_cart)
+                e5.grid(row=0, column=4, padx=5, pady=2, sticky='ew')
+                
                 def on_stock_change(e=None, p=prod_var, o=office_var, t=total_var, ord_v=order_var):
                     try: val_p = int(p.get() or 0)
                     except: val_p = 0
@@ -929,11 +969,14 @@ class ShiftChecklistApp:
                     ord_v.set(str(max(0, 5 - total)))
                 e2.bind("<KeyRelease>", on_stock_change); e3.bind("<KeyRelease>", on_stock_change)
                 row_refs.append({"widgets": [row_frame, e1, e2, e3, l4, e5], "vars": {"name": name_var, "prod": prod_var, "office": office_var, "total": total_var, "order": order_var}})
+                
         redraw_rows()
+        
         def add_row(): cart_data.append({"name": "Новый картридж", "prod": 0, "office": 0, "order": 0}); redraw_rows()
         def del_row(): 
             if not row_refs: return
             cart_data.pop(); redraw_rows()
+            
         def save_cart_data():
             new_cart_data = []
             for r in row_refs:
@@ -948,6 +991,7 @@ class ShiftChecklistApp:
             self.state_cartridges["cartridge_data"] = new_cart_data
             self.state_cartridges["cart_info"] = {"orderer": orderer_entry.get(), "obj": obj_entry.get(), "addr": addr_entry.get()}
             self.save_all_states(immediate=True)
+            
         def save_and_export():
             save_cart_data()
             try:
@@ -980,6 +1024,7 @@ class ShiftChecklistApp:
                 wb.save(os.path.join(APP_DIR, file_name))
                 messagebox.showinfo("Успех", f"Заявка успешно сохранена!\nФайл: {file_name}", parent=win)
             except Exception as e: logging.error(f"Ошибка экспорта картриджей: {e}"); messagebox.showerror("Ошибка Excel", f"Не удалось создать файл:\n{str(e)}", parent=win)
+                
         def send_to_outlook():
             save_cart_data()
             items_to_order = [item for item in self.state_cartridges.get("cartridge_data", []) if item.get("order", 0) > 0]
@@ -994,30 +1039,34 @@ class ShiftChecklistApp:
             body_lines.append(""); body_lines.append("--"); body_lines.append("Данное письмо сформировано автоматически системой контроля смен 24/7.")
             body = "\r\n".join(body_lines) 
             subject = f"Заявка на закупку картриджей от {datetime.now().strftime('%d.%m.%Y')}"
-            used_com = False
+            
             try:
                 import win32com.client
                 outlook = win32com.client.Dispatch("Outlook.Application")
                 mail = outlook.CreateItem(0)
-                mail.To = "purchase@company.com"; mail.Subject = subject; mail.Body = body; mail.Display(False)
-                used_com = True
+                mail.To = "purchase@company.com"
+                mail.Subject = subject
+                mail.BodyFormat = 1 # olFormatPlain
+                mail.Body = body
+                mail.Display(False)
                 messagebox.showinfo("Успех", "Окно Outlook открыто с готовой заявкой.\nПроверьте данные и нажмите 'Отправить'.", parent=win)
             except Exception:
-                mailto_url = f"mailto:purchase@company.com?subject={urllib.parse.quote(subject, safe='', encoding='utf-8')}&body={urllib.parse.quote(body, safe='', encoding='utf-8')}"
-                if len(mailto_url) > 2000:
-                    messagebox.showwarning("Внимание", "Список картриджей слишком велик для стандартного почтового клиента.\nДля корректной работы установите библиотеку pywin32 (pip install pywin32).", parent=win)
-                try:
-                    webbrowser.open(mailto_url, new=1)
-                    messagebox.showinfo("Успех", "Окно почтового клиента открыто с готовой заявкой.\nПроверьте данные и нажмите 'Отправить'.", parent=win)
-                except Exception as e:
-                    logging.error(f"Ошибка открытия почтового клиента: {e}")
-                    messagebox.showerror("Ошибка", f"Не удалось открыть почтовый клиент:\n{str(e)}", parent=win)
+                self.root.clipboard_clear()
+                self.root.clipboard_append(body)
+                mailto_url = f"mailto:purchase@company.com?subject={urllib.parse.quote(subject, safe='', encoding='utf-8')}"
+                webbrowser.open(mailto_url, new=1)
+                messagebox.showinfo("Внимание", 
+                    "Библиотека прямой интеграции с Outlook не найдена (возможно, ПК без Python).\n"
+                    "Текст заявки УСПЕШНО СКОПИРОВАН В БУФЕР ОБМЕНА.\n\n"
+                    "В открывшемся окне письма нажмите Ctrl+V, чтобы вставить текст заявки.", parent=win)
+                
         def on_close():
             response = messagebox.askyesnocancel("Сохранение", "Сохранить изменения в отчете по картриджам перед закрытием?", parent=win)
             if response is None: return
             if response: save_cart_data()
             win.unbind_all("<MouseWheel>")
             win.destroy()
+            
         win.protocol("WM_DELETE_WINDOW", on_close)
         btn_frame = ttk.Frame(win, padding=15); btn_frame.pack(pady=10)
         ttk.Button(btn_frame, text="+ Добавить строку", command=add_row).pack(side=tk.LEFT, padx=10)
@@ -1025,7 +1074,6 @@ class ShiftChecklistApp:
         ttk.Button(btn_frame, text="💾 Сохранить", command=save_cart_data).pack(side=tk.LEFT, padx=10)
         ttk.Button(btn_frame, text="📊 Сформировать в Excel", command=save_and_export).pack(side=tk.LEFT, padx=10)
         ttk.Button(btn_frame, text="📧 Заявка в Outlook", style='Primary.TButton', command=send_to_outlook).pack(side=tk.LEFT, padx=10)
-
     def update_current_shift_display(self):
         today_str = datetime.now().strftime("%Y-%m-%d")
         shifts = self.state_checklist.get("schedule", {}).get(today_str, [])
